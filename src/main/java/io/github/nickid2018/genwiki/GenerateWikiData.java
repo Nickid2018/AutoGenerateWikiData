@@ -6,6 +6,8 @@ import com.google.gson.stream.JsonWriter;
 import io.github.nickid2018.genwiki.remap.MojangMapping;
 import io.github.nickid2018.genwiki.remap.RemapProgram;
 import io.github.nickid2018.genwiki.statistic.BlockPosSeedEntry;
+import io.github.nickid2018.genwiki.statistic.StatisticCollector;
+import io.github.nickid2018.genwiki.statistic.StatisticData;
 import io.github.nickid2018.genwiki.util.ClassUtils;
 import io.github.nickid2018.genwiki.util.ConfigUtils;
 import io.github.nickid2018.genwiki.util.JsonUtils;
@@ -90,8 +92,18 @@ public class GenerateWikiData {
             String[] names = baseDir.list((dir, name) -> name.endsWith("_count.json"));
             if (names == null)
                 return;
-            for (String name : names)
-                doFileCollect(name, collectedFileLists);
+            StatisticCollector collector = new StatisticCollector();
+            for (String name : names) {
+                Queue<File> processedData = new LinkedList<>(collectedFileLists);
+                List<File> roll = new ArrayList<>(5);
+                while (!processedData.isEmpty()) {
+                    while (!processedData.isEmpty() && roll.size() < 5)
+                        roll.add(processedData.poll());
+                    collector.pushNewData(name.substring(0, name.length() - 11), roll);
+                    roll.clear();
+                }
+            }
+            collector.writeToFile(InitializeEnvironment.OUTPUT_FOLDER);
             return;
         }
 
@@ -319,6 +331,7 @@ public class GenerateWikiData {
         int totalChunks = ConfigUtils.envGetOrDefault("CHUNK_TOTAL", 100000);
         int worlds = ConfigUtils.envGetOrDefault("WORLD_TOTAL", 2);
         int async = ConfigUtils.envGetOrDefault("ASYNC_COUNT", 1);
+        StatisticCollector collector = new StatisticCollector();
 
         if (totalChunks % worlds != 0) {
             log.error("Chunks count cannot be divided by worlds count");
@@ -458,11 +471,12 @@ public class GenerateWikiData {
                     File baseDir = processedData.stream().findFirst().orElse(null);
                     if (baseDir == null)
                         continue;
-                    String[] names = baseDir.list((dir, name) -> name.endsWith("_count.json"));
+                    String[] names = baseDir.list((_, name) -> name.endsWith("_count.json"));
                     if (names == null)
                         continue;
                     for (String name : names)
-                        doFileCollect(name, processedData);
+                        collector.pushNewData(name.substring(0, name.length() - 11), new ArrayList<>(processedData));
+                    collector.writeToFile(InitializeEnvironment.OUTPUT_FOLDER);
                 }
 
                 Thread.sleep(1000);
@@ -474,197 +488,11 @@ public class GenerateWikiData {
         File baseDir = processedData.stream().findFirst().orElse(null);
         if (baseDir == null)
             return;
-        String[] names = baseDir.list((dir, name) -> name.endsWith("_count.json"));
+        String[] names = baseDir.list((_, name) -> name.endsWith("_count.json"));
         if (names == null)
             return;
         for (String name : names)
-            doFileCollect(name, processedData);
-    }
-
-    private static void doFileCollect(String name, Set<File> collectedFileLists) {
-        try {
-            Set<JsonObject> data = collectedFileLists
-                .stream()
-                .map(dir -> new File(dir, name))
-                .filter(File::exists)
-                .map(LanguageUtils.exceptionOrElse(
-                    file -> JsonParser.parseReader(new FileReader(file)),
-                    (file, e) -> {
-                        log.warn("Cannot read {}", file, e);
-                        return null;
-                    }
-                ))
-                .filter(Objects::nonNull)
-                .map(JsonElement::getAsJsonObject)
-                .collect(Collectors.toSet());
-            JsonArray metadata = new JsonArray();
-            String dataName = name.replaceAll(".+_(.+)_count.json", "$1");
-            long totalChunkCount = data.stream().map(o -> o.get("chunkCount")).mapToLong(JsonElement::getAsLong).sum();
-            Set<Long> minHeightSet = data
-                .stream()
-                .map(o -> o.get("minHeight"))
-                .map(JsonElement::getAsLong)
-                .collect(Collectors.toSet());
-            Set<Long> maxHeightSet = data
-                .stream()
-                .map(o -> o.get("maxHeight"))
-                .map(JsonElement::getAsLong)
-                .collect(Collectors.toSet());
-            if (minHeightSet.size() != 1 || maxHeightSet.size() != 1) {
-                log.error("Height data mismatches!");
-                return;
-            }
-
-            Map<String, Optional<BlockPosSeedEntry>> maxPositionSet = data
-                .stream()
-                .flatMap(obj -> obj
-                    .getAsJsonObject("maxPosition")
-                    .entrySet()
-                    .stream()
-                    .map(entry -> {
-                        JsonArray pos = entry.getValue().getAsJsonArray();
-                        return new ObjectObjectImmutablePair<>(
-                            entry.getKey(),
-                            new BlockPosSeedEntry(
-                                pos.get(0).getAsInt(),
-                                pos.get(1).getAsInt(),
-                                pos.get(2).getAsInt(),
-                                obj.get("worldSeed").getAsLong()
-                            )
-                        );
-                    }))
-                .collect(Collectors.groupingBy(
-                    ObjectObjectImmutablePair::left,
-                    TreeMap::new,
-                    Collectors.mapping(
-                        ObjectObjectImmutablePair::right,
-                        Collectors.maxBy(Comparator.comparingInt(BlockPosSeedEntry::y))
-                    )
-                ));
-            String maxPositionStr = maxPositionSet
-                .entrySet()
-                .stream()
-                .filter(en -> en.getValue().isPresent())
-                .map(en -> "    \"" + en.getKey() + "\": \"" + en.getValue().get() + "\"")
-                .collect(Collectors.joining(",\n"));
-
-            Map<String, Optional<BlockPosSeedEntry>> minPositionSet = data
-                .stream()
-                .flatMap(obj -> obj
-                    .getAsJsonObject("minPosition")
-                    .entrySet()
-                    .stream()
-                    .map(entry -> {
-                        JsonArray pos = entry.getValue().getAsJsonArray();
-                        return new ObjectObjectImmutablePair<>(
-                            entry.getKey(),
-                            new BlockPosSeedEntry(
-                                pos.get(0).getAsInt(),
-                                pos.get(1).getAsInt(),
-                                pos.get(2).getAsInt(),
-                                obj.get("worldSeed").getAsLong()
-                            )
-                        );
-                    }))
-                .collect(Collectors.groupingBy(
-                    ObjectObjectImmutablePair::left,
-                    TreeMap::new,
-                    Collectors.mapping(
-                        ObjectObjectImmutablePair::right,
-                        Collectors.minBy(Comparator.comparingInt(BlockPosSeedEntry::y))
-                    )
-                ));
-            String minPositionStr = minPositionSet
-                .entrySet()
-                .stream()
-                .filter(en -> en.getValue().isPresent())
-                .map(en -> "    \"" + en.getKey() + "\": \"" + en.getValue().get() + "\"")
-                .collect(Collectors.joining(",\n"));
-
-            long minHeight = minHeightSet.stream().findFirst().orElse(0L);
-            long maxHeight = maxHeightSet.stream().findFirst().orElse(0L);
-            Object2ObjectMap<String, LongList> counter = new Object2ObjectOpenHashMap<>();
-            data.stream()
-                .map(o -> o.getAsJsonObject(dataName))
-                .map(JsonObject::entrySet)
-                .forEach(entries -> entries.forEach(entry -> {
-                    LongList list = counter.computeIfAbsent(entry.getKey(), s -> new LongArrayList());
-                    JsonArray array = entry.getValue().getAsJsonArray();
-                    if (list.isEmpty()) {
-                        array.forEach(e -> list.add(e.getAsLong()));
-                    } else {
-                        if (list.size() != array.size()) {
-                            log.warn("Length mismatch!");
-                        } else {
-                            for (int i = 0; i < list.size(); i++) {
-                                list.set(i, array.get(i).getAsLong() + list.getLong(i));
-                            }
-                        }
-                    }
-                }));
-            data.forEach(o -> {
-                o.remove(dataName);
-                o.remove("minHeight");
-                o.remove("maxHeight");
-                o.remove("maxPosition");
-                o.remove("minPosition");
-                metadata.add(o);
-            });
-            StringWriter sw = new StringWriter();
-            JsonWriter jw = new JsonWriter(sw);
-            jw.setIndent("  ");
-            Streams.write(metadata, jw);
-            String metadataJson = Arrays
-                .stream(sw.toString().split("\n"))
-                .skip(1)
-                .map(s -> "  " + s)
-                .collect(Collectors.joining("\n"));
-            String countsJson = counter
-                .entrySet()
-                .stream()
-                .sorted(Map.Entry.comparingByKey())
-                .map(entry -> "    \"%s\": [%s]"
-                    .formatted(
-                        entry.getKey(),
-                        entry
-                            .getValue()
-                            .longStream()
-                            .mapToObj(Long::toString)
-                            .collect(Collectors.joining(", "))
-                    )
-                ).collect(Collectors.joining(",\n"));
-            String output = """
-                            {
-                              "chunkCount": %d,
-                              "minHeight": %d,
-                              "maxHeight": %d,
-                              "metadata": [
-                            %s,
-                              "maxPosition": {
-                            %s
-                              },
-                              "minPosition": {
-                            %s
-                              },
-                              "%s": {
-                            %s
-                              }
-                            }
-                            """.formatted(
-                totalChunkCount,
-                minHeight,
-                maxHeight,
-                metadataJson,
-                maxPositionStr,
-                minPositionStr,
-                dataName,
-                countsJson
-            );
-            try (FileWriter writer = new FileWriter(new File(InitializeEnvironment.OUTPUT_FOLDER, name))) {
-                writer.write(output);
-            }
-        } catch (Exception e) {
-            log.error("Cannot collect files", e);
-        }
+            collector.pushNewData(name.substring(0, name.length() - 11), new ArrayList<>(processedData));
+        collector.writeToFile(InitializeEnvironment.OUTPUT_FOLDER);
     }
 }
