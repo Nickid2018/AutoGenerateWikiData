@@ -126,10 +126,14 @@ def get_available_name(index: int) -> str:
 
 
 def convert_block_state(block_state: any) -> str:
-    name = block_state["Name"]
+    name = block_state["Name"] if "Name" in block_state else block_state["id"]
     name = name[name.index(":") + 1 :]
+    properties = None
     if "Properties" in block_state:
         properties = block_state["Properties"]
+    if "properties" in block_state:
+        properties = block_state["properties"]
+    if properties is not None:
         properties = [f"{k}={v}" for k, v in properties.items()]
         properties.sort()
         name += "[" + ",".join(properties) + "]"
